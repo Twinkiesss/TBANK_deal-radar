@@ -4,8 +4,9 @@ import academy.dealradar.config.AppConfig;
 import academy.dealradar.config.ConfigLoader;
 import academy.dealradar.model.Money;
 import academy.dealradar.model.Offer;
-import academy.dealradar.provider.ProviderAClient;
 import academy.dealradar.service.OfferSelector;
+import academy.dealradar.service.ProviderPollingService;
+import academy.dealradar.service.ProviderQueryResult;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Iterator;
@@ -39,14 +40,17 @@ public final class Main {
         try {
             CliOptions options = parseArguments(args);
             return execute(options);
+
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             System.err.println("Запрос прерван");
             return 1;
+
         } catch (IOException exception) {
-            LOG.error("Ошибка HTTP-запроса или чтения конфигурации", exception);
+            LOG.error("Ошибка чтения конфигурации", exception);
             System.err.println("Ошибка: " + exception.getMessage());
             return 1;
+
         } catch (IllegalArgumentException exception) {
             System.err.println("Ошибка: " + exception.getMessage());
             return 2;
@@ -79,6 +83,7 @@ public final class Main {
     }
 
     private static String readNextValue(Iterator<String> iterator, String argument) {
+
         if (!iterator.hasNext()) {
             throw new IllegalArgumentException("Не указано значение для " + argument);
         }
@@ -87,51 +92,96 @@ public final class Main {
     }
 
     private static int execute(CliOptions options) throws IOException, InterruptedException {
+
         AppConfig config = ConfigLoader.load(Path.of(options.configPath()));
 
         AppConfig.ProductConfig product = findProduct(config, options.productId());
-        AppConfig.ProviderConfig provider = findProvider(config);
 
-        printRequestInfo(product, provider);
+        printRequestInfo(product, config.providers());
 
-        ProviderAClient client = new ProviderAClient(provider.url(), config.timeoutMs());
+        ProviderPollingService service = new ProviderPollingService();
 
-        Offer offer = client.fetch(product.id());
+        ProviderQueryResult result =
+                service.fetchAll(product.id(), config.providers(), config.timeoutMs(), config.retryCount());
 
-        System.out.println("provider-a -> OK");
+        printProviderStatuses(config.providers(), result);
 
-        Optional<Offer> bestOffer = OfferSelector.selectBest(List.of(offer), config.currency());
+        if (result.offers().isEmpty()) {
+            System.err.println();
+            System.err.println("Не удалось получить ни одного предложения.");
+            return 1;
+        }
+
+        System.out.println();
+        System.out.println("Полученные предложения:");
+
+        for (Offer offer : result.offers()) {
+            System.out.println(offer.providerId()
+                    + " | "
+                    + offer.price().format()
+                    + " | доставка "
+                    + offer.deliveryDays()
+                    + " дн."
+                    + " | наличие: "
+                    + (offer.available() ? "есть" : "нет"));
+        }
+
+        Optional<Offer> bestOffer = OfferSelector.selectBest(result.offers(), config.currency());
 
         if (bestOffer.isEmpty()) {
+            System.out.println();
             System.out.println("Нет доступных предложений в валюте " + config.currency());
             return 0;
         }
 
         printOffer(bestOffer.get(), product, config.currency());
+
+        if (!result.providerErrors().isEmpty()) {
+            System.out.println();
+            System.out.println("Запуск завершён успешно с частичной деградацией.");
+        }
+
         return 0;
     }
 
     private static AppConfig.ProductConfig findProduct(AppConfig config, String productId) {
+
         return config.products().stream()
                 .filter(product -> product.id().equals(productId))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Неизвестный товар: " + productId));
     }
 
-    private static AppConfig.ProviderConfig findProvider(AppConfig config) {
-        return config.providers().stream()
-                .filter(provider -> provider.id().equals("provider-a"))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("В конфигурации отсутствует provider-a"));
-    }
+    private static void printRequestInfo(AppConfig.ProductConfig product, List<AppConfig.ProviderConfig> providers) {
 
-    private static void printRequestInfo(AppConfig.ProductConfig product, AppConfig.ProviderConfig provider) {
         System.out.println("Deal Radar");
         System.out.println("Товар: " + product.id());
-        System.out.println("Провайдер: " + provider.id());
+        System.out.println("Провайдеры: " + providers.size());
+        System.out.println("Параллельный опрос партнёров...");
+        System.out.println();
+    }
+
+    private static void printProviderStatuses(List<AppConfig.ProviderConfig> providers, ProviderQueryResult result) {
+
+        for (AppConfig.ProviderConfig provider : providers) {
+            var error = result.providerErrors().stream()
+                    .filter(item -> item.providerId().equals(provider.id()))
+                    .findFirst();
+
+            if (error.isPresent()) {
+                System.out.println(provider.id() + " -> ERROR: " + error.get().message());
+            } else {
+                System.out.println(provider.id() + " -> OK");
+            }
+        }
+
+        System.out.println();
+        System.out.println("Успешных ответов: " + result.offers().size());
+        System.out.println("Ошибок провайдеров: " + result.providerErrors().size());
     }
 
     private static void printOffer(Offer offer, AppConfig.ProductConfig product, String currency) {
+
         System.out.println();
         System.out.println("Лучшее предложение: " + offer.providerId());
         System.out.println("Название: " + offer.title());
