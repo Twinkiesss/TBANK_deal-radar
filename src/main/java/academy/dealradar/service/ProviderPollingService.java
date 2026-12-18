@@ -1,8 +1,10 @@
 package academy.dealradar.service;
 
 import academy.dealradar.config.AppConfig;
+import academy.dealradar.model.Money;
 import academy.dealradar.model.Offer;
 import academy.dealradar.provider.ProviderClient;
+import academy.dealradar.provider.ProviderResilienceSupport;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,8 +12,26 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.jspecify.annotations.Nullable;
 
 public final class ProviderPollingService {
+
+    private final ProviderResilienceSupport resilience;
+    private final @Nullable CurrencyConverter currencyConverter;
+    private final @Nullable String targetCurrency;
+
+    public ProviderPollingService() {
+        this(ProviderResilienceSupport.disabled(), null, null);
+    }
+
+    public ProviderPollingService(
+            ProviderResilienceSupport resilience,
+            @Nullable CurrencyConverter currencyConverter,
+            @Nullable String targetCurrency) {
+        this.resilience = resilience;
+        this.currencyConverter = currencyConverter;
+        this.targetCurrency = targetCurrency;
+    }
 
     public ProviderQueryResult fetchAll(
             String productId, List<AppConfig.ProviderConfig> providers, int timeoutMs, int retryCount) {
@@ -50,9 +70,22 @@ public final class ProviderPollingService {
     private ProviderOutcome fetchOne(
             String productId, AppConfig.ProviderConfig provider, int timeoutMs, int retryCount) {
         try {
-            ProviderClient client = new ProviderClient(provider, timeoutMs, retryCount);
-
+            ProviderClient client = new ProviderClient(provider, timeoutMs, retryCount, resilience);
             Offer offer = client.fetch(productId);
+
+            if (currencyConverter != null
+                    && targetCurrency != null
+                    && !offer.price().currency().equalsIgnoreCase(targetCurrency)) {
+                Money converted = currencyConverter.convert(offer.price(), targetCurrency);
+                offer = new Offer(
+                        offer.productId(),
+                        offer.providerId(),
+                        offer.title(),
+                        converted,
+                        offer.url(),
+                        offer.available(),
+                        offer.deliveryDays());
+            }
 
             return new ProviderOutcome(provider.id(), Optional.of(offer), Optional.empty());
         } catch (InterruptedException exception) {

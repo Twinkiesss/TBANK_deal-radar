@@ -18,6 +18,7 @@ public final class ProviderAClient {
     private static final String PROVIDER_ID = "provider-a";
     private static final int HTTP_SUCCESS_MIN = 200;
     private static final int HTTP_SUCCESS_MAX = 300;
+    public static final int MIN_TIMEOUT_MS = 500;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 

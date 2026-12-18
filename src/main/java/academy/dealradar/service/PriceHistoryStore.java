@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 public final class PriceHistoryStore {
@@ -24,21 +26,55 @@ public final class PriceHistoryStore {
     }
 
     public Optional<Long> previousBestPrice(String productId) throws IOException {
+        List<Long> prices = allPrices(productId);
+        if (prices.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(prices.get(prices.size() - 1));
+    }
+
+    public Optional<PriceTrend> calculateTrend(String productId, long currentPriceMinor) throws IOException {
+        List<Long> prices = allPrices(productId);
+        if (prices.isEmpty()) {
+            return Optional.of(new PriceTrend(1, currentPriceMinor, currentPriceMinor, currentPriceMinor, 0L, 0L));
+        }
+
+        long min = currentPriceMinor;
+        long max = currentPriceMinor;
+        long sum = currentPriceMinor;
+
+        for (long price : prices) {
+            min = Math.min(min, price);
+            max = Math.max(max, price);
+            sum += price;
+        }
+
+        int count = prices.size() + 1;
+        long avg = sum / count;
+        long previous = prices.get(prices.size() - 1);
+        long first = prices.get(0);
+
+        return Optional.of(
+                new PriceTrend(count, min, max, avg, currentPriceMinor - previous, currentPriceMinor - first));
+    }
+
+    private List<Long> allPrices(String productId) throws IOException {
         JsonNode root = readHistory();
         JsonNode entries = root.path(productId);
 
         if (!entries.isArray() || entries.isEmpty()) {
-            return Optional.empty();
+            return List.of();
         }
 
-        JsonNode last = entries.get(entries.size() - 1);
-        JsonNode price = last.get("priceMinor");
-
-        if (price == null || !price.canConvertToLong()) {
-            throw new IOException("Повреждена история цен товара " + productId);
+        List<Long> result = new ArrayList<>(entries.size());
+        for (JsonNode entry : entries) {
+            JsonNode price = entry.get("priceMinor");
+            if (price == null || !price.canConvertToLong()) {
+                throw new IOException("Повреждена история цен товара " + productId);
+            }
+            result.add(price.longValue());
         }
-
-        return Optional.of(price.longValue());
+        return result;
     }
 
     public void append(Offer offer) throws IOException {
